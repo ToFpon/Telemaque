@@ -578,9 +578,12 @@ class MainWindow(Adw.ApplicationWindow):
                 self.list.insert(row, i)
             else:
                 row.update(t)
-        for tid in [k for k in self.rows if k not in seen]:
+        gone = [k for k in self.rows if k not in seen]
+        for tid in gone:
             self.list.remove(self.rows.pop(tid))
-        if self.selected - set(self.rows):
+        # une ligne partie : barre de sélection recalculée — « Supprimer » retire le téléchargement de la sélection
+        # AVANT ce rafraîchissement, la barre restait sur « 1 sélectionné » (vu chez Tof)
+        if gone or self.selected - set(self.rows):
             self._sync_selection()
         self.transfers = transfers
         for fid, _l, _i in FILTERS:

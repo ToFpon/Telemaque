@@ -526,6 +526,10 @@ def selection_multiple(win):
         respond(alerts[0], "remove")
     yield Wait(3, until=lambda: tids[0] not in win.rows)
     check(tids[0] not in win.rows and tids[1] in win.rows and not win.selected, "seul le coché est retiré")
+    # vu chez Tof : la barre restait affichée sur « 1 sélectionné » après la suppression
+    check(not win.sel_revealer.get_reveal_child() and win.sel_label.get_label() == ntr("{0} sélectionné",
+          "{0} sélectionnés", 0).format(0) and not win.lookup_action("remove-selected").get_enabled(),
+          f"après la suppression : barre de sélection retirée ({win.sel_label.get_label()!r})")
     check(os.path.exists(os.path.join(dest, "Série", "Épisode 1.mkv")), "« Retirer de la liste » : fichiers gardés")
 
 
