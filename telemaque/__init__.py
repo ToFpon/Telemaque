@@ -2,4 +2,4 @@
 
 APP_ID = "io.github.telemaque.Telemaque"
 APP_NAME = "Télémaque"
-VERSION = "1.0.7"
+VERSION = "1.0.8"

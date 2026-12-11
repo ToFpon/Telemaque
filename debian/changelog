@@ -1,3 +1,10 @@
+telemaque (1.0.8~noble1) noble; urgency=medium
+
+  * La barre de sélection du bas disparaît après la suppression d'un
+    téléchargement (elle restait sur « 1 sélectionné »).
+
+ -- Tof <nourpon@gmail.com>  Fri, 11 Dec 2026 18:50:15 +0000
+
 telemaque (1.0.7~noble1) noble; urgency=medium
 
   * Un fichier .torrent rangé dans un dossier au nom non UTF-8 s'ouvre
