@@ -1,3 +1,15 @@
+telemaque (1.0.9~noble1) noble; urgency=medium
+
+  * Disque externe débranché au démarrage : les téléchargements gardent
+    leur avancement et reprennent au retour du disque (ils repassaient
+    à 0 %).
+  * Quitter pendant un déplacement vers un autre disque ne perd plus
+    l'emplacement des fichiers.
+  * Disque plein : la fin des téléchargements est toujours annoncée.
+  * L'icône de la barre du haut disparaît dès que la fenêtre revient.
+
+ -- Tof <nourpon@gmail.com>  Tue, 22 Dec 2026 06:13:19 +0000
+
 telemaque (1.0.8~noble1) noble; urgency=medium
 
   * La barre de sélection du bas disparaît après la suppression d'un

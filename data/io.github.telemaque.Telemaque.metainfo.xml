@@ -73,6 +73,16 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.9" date="2026-12-22">
+      <description>
+        <ul>
+          <li>External drive missing at startup: downloads keep their progress and resume when the drive is back (they went back to 0%)</li>
+          <li>Quitting while files are being moved to another drive no longer loses their location</li>
+          <li>Full disk: finished downloads are still announced</li>
+          <li>The top bar icon goes away as soon as the window is back</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.8" date="2026-12-11">
       <description>
         <ul>
