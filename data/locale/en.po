@@ -904,3 +904,6 @@ msgid "… et {0} autre fichier (voir « Fichiers… »)"
 msgid_plural "… et {0} autres fichiers (voir « Fichiers… »)"
 msgstr[0] "… and {0} more file (see “Files…”)"
 msgstr[1] "… and {0} more files (see “Files…”)"
+
+msgid "Fichiers introuvables dans « {0} » : disque non branché ? Reprise dès leur retour."
+msgstr "Files not found in “{0}”: drive not plugged in? Resumes as soon as they are back."

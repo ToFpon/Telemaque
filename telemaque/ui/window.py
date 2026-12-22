@@ -28,6 +28,9 @@ STATE_ICONS = {"paused": "media-playback-start-symbolic", "done": "media-playbac
 def status_text(t) -> str:
     """Ligne d'état sous le nom d'un téléchargement."""
     of = tr("{0} sur {1}").format(fmt.size(t.done), fmt.size(t.size))
+    if t.absent:
+        return tr("Fichiers introuvables dans « {0} » : disque non branché ? Reprise dès leur retour.").format(
+            shown(t.save_path))
     if t.state == "error":
         return tr("Erreur : {0}").format(t.error)
     if t.state == "metadata":
@@ -530,7 +533,7 @@ class MainWindow(Adw.ApplicationWindow):
         except eng.TorrentError:
             alert(self, tr("Ce fichier n'est pas un torrent valide"), shown(os.path.basename(path)))
             return
-        if info.tid in self.app.engine.handles:
+        if self.app.engine.known(info.tid):
             toast(self, tr("« {0} » est déjà dans la liste").format(shown(info.name)))
             return
         from .dialogs import AddDialog
@@ -542,7 +545,7 @@ class MainWindow(Adw.ApplicationWindow):
         except eng.TorrentError:
             alert(self, tr("Ce lien magnet n'est pas valide"))
             return
-        if tid in self.app.engine.handles:
+        if self.app.engine.known(tid):
             t = self.app.engine.transfer(tid)
             toast(self, tr("« {0} » est déjà dans la liste").format(shown(t.name if t else tid)))
             return

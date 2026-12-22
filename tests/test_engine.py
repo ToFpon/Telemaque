@@ -691,6 +691,95 @@ class SafetyTest(Base):
 
 
 
+class HuntTest(Base):
+    """Chasse de décembre 2026 : chaque cas échouait sur la 1.0.8."""
+
+    def finished(self, folder, state):
+        e = self.leecher(state, part_ext=".part")
+        tid = e.add_torrent_file(self.torrent, folder)
+        self.link(e, tid)
+        self.assertTrue(until(self.engines, lambda: e.transfer(tid).complete))
+        until(self.engines, lambda: False, 1.0)
+        return e, tid
+
+    def restart(self, e, state, **kw):
+        e.shutdown()
+        self.engines.remove(e)
+        return self.leecher(state, part_ext=".part", **kw)
+
+    def test_drive_not_mounted_at_startup(self):
+        """Disque externe absent au démarrage : le téléchargement fini repartait de 0 %, même le disque revenu."""
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(usb)
+        e, tid = self.finished(usb, "st")
+        e.pause(tid)
+        until([e], lambda: False, 0.5)
+        os.rename(usb, usb + ".x")
+        e = self.restart(e, "st")
+        until([e], lambda: False, 1.0)
+        t = e.transfer(tid)
+        self.assertEqual((t.state, t.name, t.progress, len(e.transfers())), ("error", "Série", 1.0, 1))
+        with self.assertRaises(Duplicate):
+            e.add_torrent_file(self.torrent, self.dst)
+        os.makedirs(usb)                                     # point de montage vide
+        e = self.restart(e, "st")
+        until([e], lambda: False, 1.0)
+        self.assertTrue(e.transfer(tid).absent)
+        os.rmdir(usb)
+        os.rename(usb + ".x", usb)
+        e._last_absent = 0
+        self.assertTrue(until([e], lambda: e.transfer(tid).state == "done", 5))
+        self.assertTrue(os.path.isfile(os.path.join(usb, "Série", "Épisode 1.mkv")))
+
+    def test_absent_removed_or_resumed(self):
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(usb)
+        e, tid = self.finished(usb, "st")
+        e.shutdown()
+        shutil.rmtree(usb)
+        e = self.restart(e, "st")
+        e.resume(tid)                                        # relancé exprès : tout est retéléchargé
+        self.link(e, tid)
+        self.assertTrue(until(self.engines, lambda: os.path.isfile(os.path.join(usb, "Série", "Épisode 1.mkv"))))
+        e.shutdown()
+        shutil.rmtree(usb)
+        e = self.restart(e, "st")
+        e.remove(tid, delete_files=True)
+        self.assertEqual(e.transfers(), [])
+        self.assertEqual([n for n in os.listdir(e.state_dir) if n.endswith(".resume")], [])
+
+    def test_quit_while_moving(self):
+        """Quitter pendant un déplacement : libtorrent le finit, Télémaque cherchait à l'ancien endroit."""
+        e, tid = self.finished(self.dst, "st")
+        there = os.path.join(self.dir, "ailleurs")
+        os.makedirs(there)
+        e._handle_alerts = lambda: e._pending_saves.clear()  # quitté avant l'annonce de la fin
+        self.assertTrue(e.move(tid, there))
+        self.assertTrue(until([], lambda: os.path.isfile(os.path.join(there, "Série", "lisez-moi.txt"))
+                              and not os.path.exists(os.path.join(self.dst, "Série", "Épisode 1.mkv"))))
+        e = self.restart(e, "st")
+        self.assertTrue(until([e], lambda: e.transfer(tid).complete, 5))
+        self.assertEqual(e.transfer(tid).save_path, there)
+
+    def test_full_disk_keeps_announcing(self):
+        """Disque plein : l'enregistrement raté faisait perdre l'annonce de fin (et les alertes suivantes)."""
+        e = self.leecher("st")
+        tid = e.add_torrent_file(self.torrent, self.dst)
+        finished = []
+        e.on_finished = finished.append
+        old = eng._write_atomic
+
+        def full(*_a):
+            raise OSError(28, "No space left on device")
+        eng._write_atomic = full
+        try:
+            self.link(e, tid)
+            self.assertTrue(until(self.engines, lambda: finished == [tid]))
+        finally:
+            eng._write_atomic = old
+        self.assertTrue(e.errors)
+
+
 class AuditTest(Base):
     """Audit de novembre 2026 : chaque cas échouait sur l'ancien code."""
 
