@@ -24,6 +24,7 @@ from typing import Callable, Optional
 
 import libtorrent as lt
 
+ABSENT_EVERY = 5                  # secondes : disque revenu ?
 RESUME_EVERY = 60                 # secondes : données de reprise des téléchargements qui ont changé
 
 
@@ -150,6 +151,7 @@ class Transfer:
     error: str = ""
     has_metadata: bool = True
     complete: bool = False        # fichiers voulus tous là
+    absent: bool = False          # disque pas monté / fichiers partis au démarrage : mis de côté (Engine._load)
     file_count: int = 0           # vrais fichiers du torrent (0 tant que les informations manquent)
 
     @property
@@ -254,6 +256,9 @@ class Engine:
             pack["enable_incoming_utp"] = False
         self.session = lt.session(pack)
         self.handles: dict[str, lt.torrent_handle] = {}
+        # téléchargements dont le dossier ou les fichiers manquaient au démarrage : pas confiés à libtorrent
+        self.absent: dict[str, lt.add_torrent_params] = {}
+        self._last_absent = time.monotonic()
         self.meta: dict[str, dict] = {}            # nos notes par téléchargement (state.json)
         self._pending_saves: set[str] = set()
         self._last_resume = time.monotonic()
@@ -314,7 +319,7 @@ class Engine:
         plantage juste après l'ajout ne fait rien perdre."""
         ti = _torrent_info(path)
         tid = _tid_of(ti.info_hashes())
-        if tid in self.handles:
+        if self.known(tid):
             raise Duplicate(tid)
         params = lt.add_torrent_params()
         params.ti = ti
@@ -339,9 +344,62 @@ class Engine:
         except (RuntimeError, ValueError) as e:
             raise TorrentError(str(e)) from e
         tid = magnet_tid(uri.strip())
-        if tid in self.handles:
+        if self.known(tid):
             raise Duplicate(tid)
         return self._add(tid, self._add_params(params, save_path, paused))
+
+    def known(self, tid: str) -> bool:
+        return tid in self.handles or tid in self.absent
+
+    # -- disque absent -------------------------------------------------------------------------
+    @staticmethod
+    def _missing(params) -> bool:
+        """Dossier d'enregistrement absent (clé, disque externe pas monté), ou plus aucun des fichiers d'un
+        téléchargement déjà commencé (point de montage vide)."""
+        if not os.path.isdir(params.save_path):
+            return True
+        if params.ti is None or not any(params.have_pieces):
+            return False
+        fs = params.ti.files()
+        names = dict(params.renamed_files)
+        return not any(os.path.lexists(os.path.join(params.save_path, names.get(i) or fs.file_path(i)))
+                       for i in range(fs.num_files()) if not _is_pad(fs, i))
+
+    def _attach(self, tid: str) -> bool:
+        """Le disque est revenu : le téléchargement reprend exactement où il en était."""
+        params = self.absent.pop(tid)
+        try:
+            self.handles[tid] = self.session.add_torrent(params)
+        except RuntimeError as e:
+            self.absent[tid] = params
+            self.errors.append(f"{tid} : {e}")
+            return False
+        self._sync_names(tid)
+        return True
+
+    def _check_absent(self):
+        for tid in list(self.absent):
+            if not self._missing(self.absent[tid]):
+                self._attach(tid)
+
+    def _absent_snapshot(self, tid: str) -> Transfer:
+        p = self.absent[tid]
+        name, size, count, done = p.name, 0, 0, 0.0
+        if p.ti is not None:
+            fs = p.ti.files()
+            real = [i for i in range(fs.num_files()) if not _is_pad(fs, i)]
+            prio = list(p.file_priorities)
+            size = sum(fs.file_size(i) for i in real if i >= len(prio) or prio[i] > 0)
+            count = len(real)
+            names = self.meta.get(tid, {}).get("names", {})
+            path = names.get(str(real[0])) or p.ti.orig_files().file_path(real[0]) if real else ""
+            name = path.split(os.sep, 1)[0] or p.ti.name()
+        if p.have_pieces:
+            done = sum(1 for x in p.have_pieces if x) / len(p.have_pieces)
+        return Transfer(tid=tid, name=name or self.meta.get(tid, {}).get("name", "") or tid, state="error",
+                        absent=True, progress=done, size=size, done=int(size * done), file_count=count,
+                        uploaded=p.total_uploaded, ratio=p.total_uploaded / size if size else 0.0,
+                        save_path=p.save_path, has_metadata=p.ti is not None)
 
     def _add(self, tid: str, params, meta: Optional[dict] = None) -> str:
         try:
@@ -367,6 +425,13 @@ class Engine:
         self._request_save(tid)
 
     def resume(self, tid: str):
+        if tid in self.absent:                  # relancé exprès : dossier recréé au besoin (disque absent : refusé)
+            try:
+                os.makedirs(self.absent[tid].save_path, exist_ok=True)
+            except OSError:
+                return
+            if not self._attach(tid):
+                return
         h = self.handles.get(tid)
         if h is None:
             return
@@ -419,6 +484,8 @@ class Engine:
         if os.path.abspath(h.status().save_path) == dest:
             return False
         self._moving.add(tid)
+        self.meta.setdefault(tid, {})["moving_to"] = dest        # quitter pendant la copie : cf. _load
+        self._save_meta()
         h.move_storage(dest, lt.move_flags_t.fail_if_exist)
         return True
 
@@ -536,9 +603,10 @@ class Engine:
 
     def remove(self, tid: str, delete_files: bool = False):
         h = self.handles.pop(tid, None)
-        if h is None:
+        if h is None and self.absent.pop(tid, None) is None:
             return
-        self.session.remove_torrent(h, lt.session.delete_files if delete_files else 0)
+        if h is not None:
+            self.session.remove_torrent(h, lt.session.delete_files if delete_files else 0)
         self._moving.discard(tid)
         self._counts.pop(tid, None)
         self.meta.pop(tid, None)
@@ -670,10 +738,13 @@ class Engine:
     # -- état ----------------------------------------------------------------------------------
     def transfers(self) -> list:
         out = [self._snapshot(tid, h) for tid, h in self.handles.items()]
+        out += [self._absent_snapshot(tid) for tid in self.absent]
         out.sort(key=lambda t: self.meta.get(t.tid, {}).get("added", 0))
         return out
 
     def transfer(self, tid: str) -> Optional[Transfer]:
+        if tid in self.absent:
+            return self._absent_snapshot(tid)
         h = self.handles.get(tid)
         return self._snapshot(tid, h) if h is not None else None
 
@@ -784,6 +855,9 @@ class Engine:
         self._handle_alerts()
         for tid, h in list(self.handles.items()):
             self._apply_seed_policy(tid, h)
+        if self.absent and time.monotonic() - self._last_absent > ABSENT_EVERY:
+            self._last_absent = time.monotonic()
+            self._check_absent()
         if time.monotonic() - self._last_resume > RESUME_EVERY:
             self._last_resume = time.monotonic()
             for tid, h in self.handles.items():
@@ -833,9 +907,9 @@ class Engine:
             if isinstance(a, lt.save_resume_data_alert):
                 tid = self._find(a.handle)
                 if tid is not None:
-                    self._write_resume(tid, a.params)
                     self._pending_saves.discard(tid)
-                    self._delete_source(tid, a.params)
+                    if self._write_resume(tid, a.params):
+                        self._delete_source(tid, a.params)
             elif isinstance(a, lt.save_resume_data_failed_alert):
                 self._pending_saves.discard(self._find(a.handle) or "")
             elif isinstance(a, lt.torrent_finished_alert):
@@ -856,6 +930,8 @@ class Engine:
                     continue
                 self._moving.discard(tid)
                 ok = isinstance(a, lt.storage_moved_alert)
+                if self.meta.get(tid, {}).pop("moving_to", None):
+                    self._save_meta()
                 if ok:
                     self._sync_names(tid)                  # fichiers finis pendant le déplacement
                     self._request_save(tid)                # nouvel emplacement retenu au redémarrage
@@ -903,9 +979,18 @@ class Engine:
         h.save_resume_data(lt.torrent_handle.save_info_dict | lt.torrent_handle.flush_disk_cache)
         self._pending_saves.add(tid)
 
-    def _write_resume(self, tid: str, params):
-        data = lt.write_resume_data_buf(params)
-        _write_atomic(self._resume_path(tid), bytes(data))
+    def _write_state(self, path: str, data: bytes) -> bool:
+        """Disque plein : noté, jamais levé — l'exception faisait perdre toutes les alertes suivantes de la
+        même lecture (fin d'un téléchargement jamais annoncée, « .part » gardé). Réécrit à la prochaine occasion."""
+        try:
+            _write_atomic(path, data)
+            return True
+        except OSError as e:
+            self.errors.append(f"{path} : {e}")
+            return False
+
+    def _write_resume(self, tid: str, params) -> bool:
+        return self._write_state(self._resume_path(tid), bytes(lt.write_resume_data_buf(params)))
 
     def _delete_source(self, tid: str, params):
         """Fichier .torrent d'origine supprimé une fois les données de reprise écrites, et seulement si
@@ -925,8 +1010,8 @@ class Engine:
             self.errors.append(f"{src} : {e}")
 
     def _save_meta(self):
-        _write_atomic(os.path.join(self.state_dir, "state.json"),
-                      json.dumps(self.meta, indent=1, ensure_ascii=True).encode("utf-8"))
+        self._write_state(os.path.join(self.state_dir, "state.json"),
+                          json.dumps(self.meta, indent=1, ensure_ascii=True).encode("utf-8"))
 
     def _load(self):
         try:
@@ -943,11 +1028,24 @@ class Engine:
             try:
                 with open(os.path.join(self.state_dir, name), "rb") as fh:
                     params = lt.read_resume_data(fh.read())
-                h = self.session.add_torrent(params)
+                note = meta.get(tid)
+                dest = note.pop("moving_to", None) if isinstance(note, dict) else None
+                if isinstance(dest, str) and self._missing(params):
+                    # quitté pendant un déplacement : libtorrent l'a terminé en se fermant, sans que ses données de
+                    # reprise l'apprennent — le téléchargement repartait de zéro dans l'ancien dossier
+                    old, params.save_path = params.save_path, dest
+                    if self._missing(params):
+                        params.save_path = old
+                # disque externe pas encore monté : libtorrent oubliait tout l'avancement (un téléchargement fini
+                # restait à 0 % même le disque revenu) → mis de côté jusqu'à son retour (_check_absent)
+                h = None if self._missing(params) else self.session.add_torrent(params)
             except (OSError, RuntimeError, ValueError) as e:
                 self.errors.append(f"{name} : {e}")
                 continue
-            self.handles[tid] = h
+            if h is None:
+                self.absent[tid] = params
+            else:
+                self.handles[tid] = h
             m = meta.get(tid)
             self.meta[tid] = m if isinstance(m, dict) else {"added": time.time()}
 

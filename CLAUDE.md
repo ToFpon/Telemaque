@@ -158,6 +158,17 @@ ici du torrent de base, en .deb, au look GNOME. Nom : le fils d'Ulysse, et « t�
   garde les dossiers XDG du premier usage ; lanceur copié avec Exec=true, GIO ignore un Exec introuvable).
   Types : magnet + .torrent.
 
+## Chasse de décembre 2026 (tests `HuntTest`, ils échouent sur la 1.0.8)
+
+- Dossier ou fichiers absents au démarrage (clé, disque pas monté, point de montage vide) : libtorrent oubliait tout
+  l'avancement et l'enregistrait — 0 % même le disque revenu. `Engine.absent` (pas confiés à libtorrent, état « error »,
+  `Transfer.absent`), repris tout seuls au retour (`_check_absent`, toutes les 5 s) ; « Reprendre » = recommencer exprès.
+  Doublons : `Engine.known(tid)`, pas `handles`.
+- Quitter pendant un déplacement : libtorrent le finit en se fermant sans le noter → `meta["moving_to"]`, relu par `_load`.
+- Disque plein : `_write_state` note l'erreur au lieu de la lever (toutes les alertes suivantes étaient perdues, fin
+  jamais annoncée).
+- Icône de la barre sur SA connexion D-Bus (repris de Sirène, comme Ithaca).
+
 ## Audit de novembre 2026 (tests `AuditTest` de test_engine, ils échouent sur l'ancien code)
 
 - Noms non UTF-8 (vieille clé, archive de Windows) : l'interface Python de libtorrent passe TOUT chemin en UTF-8

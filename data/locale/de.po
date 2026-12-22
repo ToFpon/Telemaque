@@ -908,3 +908,6 @@ msgid "… et {0} autre fichier (voir « Fichiers… »)"
 msgid_plural "… et {0} autres fichiers (voir « Fichiers… »)"
 msgstr[0] "… und {0} weitere Datei (siehe „Dateien …“)"
 msgstr[1] "… und {0} weitere Dateien (siehe „Dateien …“)"
+
+msgid "Fichiers introuvables dans « {0} » : disque non branché ? Reprise dès leur retour."
+msgstr "Dateien in „{0}“ nicht gefunden: Laufwerk nicht angeschlossen? Fortsetzung, sobald sie wieder da sind."
